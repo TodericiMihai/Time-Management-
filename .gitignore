@@ -1,0 +1,137 @@
+# Build results
+[Dd]ebug/
+[Dd]ebugPublic/
+[Rr]elease/
+[Rr]eleases/
+x64/
+x86/
+[Ww][Ii][Nn]32/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+
+# Visual Studio cache/options
+.vs/
+.vscode/
+
+# User-specific files
+*.rsuser
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# Build artifacts
+*.dll
+*.exe
+*.pdb
+*.cache
+
+# NuGet Packages
+*.nupkg
+*.snupkg
+**/packages/*
+
+# Docker
+**/obj/Docker/
+
+# Test Results
+[Tt]est[Rr]esult*/
+[Bb]uild[Ll]og.*
+
+# .NET Core
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+# ASP.NET Scaffolding
+ScaffoldingReadMe.txt
+
+# Files built by Visual Studio
+*_i.c
+*_p.c
+*_h.h
+*.ilk
+*.meta
+*.obj
+*.iobj
+*.pch
+*.ipdb
+*.pgc
+*.pgd
+*.rsp
+*.sbr
+*.tlb
+*.tli
+*.tlh
+*.tmp
+*.tmp_proj
+*_wpftmp.csproj
+*.log
+*.tlog
+*.vspscc
+*.vssscc
+.builds
+*.pidb
+*.svclog
+*.scc
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Rider
+.idea/
+*.sln.iml
+
+# User secrets
+**/appsettings.Development.json
+secrets.json
+frontend_concept.md
+
+# Duplicate source manuals (served from public/manuals/)
+docs/manuals/html/
+
+# Environment variables (NEVER commit these!)
+.env
+.env.local
+
+# Node.js
+**/node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Next.js
+**/.next/
+**/out/
+**/.vercel
+
+# Next.js environment files
+**/.env.local
+**/.env.development.local
+**/.env.test.local
+**/.env.production.local
+
+# Next.js TypeScript
+**/next-env.d.ts
+
+# Documentation (internal - plans only)
+docs/USER_MANUAL.md
+docs/USER_MANUAL_IMPLEMENTATION_PLAN.md
+docs/ROLE_MANUALS_IMPLEMENTATION_PLAN.md
+docs/TOUR_FEATURE_SOLUTION.md
+docs/manuals/md/
+docs/manuals/assets/
+
+# Real seed data excluded from public repo (privacy / GDPR)
+OvertimeRequest.DataAccess/CsvData/*.csv

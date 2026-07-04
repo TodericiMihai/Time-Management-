@@ -1,0 +1,131 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* CSS Variables */
+:root {
+  --background: #ffffff;
+  --foreground: #171717;
+}
+
+.dark {
+  --background: #1f2937;
+  --foreground: #ededed;
+}
+
+/* Body Styles */
+body {
+  color: var(--foreground);
+  background: var(--background);
+  font-family: Arial, Helvetica, sans-serif;
+  transition: background-color 0.3s ease, color 0.3s ease;
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+}
+
+/* Form Control Dark Mode Overrides */
+:root input[type="text"],
+:root input[type="email"],
+:root input[type="password"],
+:root input[type="number"],
+:root input[type="date"],
+:root textarea,
+:root select {
+  background-color: #ffffff !important;
+  color: #1f2937 !important;
+  border-color: #e5e7eb !important;
+}
+
+.dark input[type="text"],
+.dark input[type="email"],
+.dark input[type="password"],
+.dark input[type="number"],
+.dark input[type="date"],
+.dark textarea,
+.dark select {
+  background-color: #374151 !important;
+  color: #e5e7eb !important;
+  border-color: #4b5563 !important;
+}
+
+/* Modal Dark Mode Support */
+.modal-content {
+  background: #ffffff;
+  transition: background-color 0.3s ease;
+}
+
+.dark .modal-content {
+  background: #1f2937;
+}
+
+.modal-header h2,
+.modal-header h3 {
+  color: #1f2937;
+}
+
+.dark .modal-header h2,
+.dark .modal-header h3 {
+  color: #ffffff;
+}
+
+/* Card Dark Mode Support */
+.card {
+  transition: background-color 0.3s ease, border-color 0.3s ease;
+}
+
+/* Table Header Dark Mode Support */
+.dark .table thead th,
+.dark .table thead td {
+  color: rgb(209 213 219); /* gray-300 for better visibility */
+  background-color: rgb(31 41 55); /* gray-800 */
+}
+
+/* DaisyUI label-text dark mode support */
+.dark .label-text {
+  color: rgb(209 213 219); /* gray-300 */
+}
+
+/* Improve text readability in dark mode */
+/* Override Tailwind's gray text colors for better contrast */
+@layer utilities {
+  .text-gray-500 {
+    color: rgb(75 85 99); /* gray-600 equivalent for better readability in light mode */
+  }
+  .dark .text-gray-500 {
+    color: rgb(156 163 175); /* gray-400 for dark mode */
+  }
+
+  /* Dark mode overrides for gray-600 */
+  .dark .text-gray-600 {
+    color: rgb(156 163 175); /* gray-400 */
+  }
+
+  /* Dark mode overrides for gray-700 */
+  .dark .text-gray-700 {
+    color: rgb(209 213 219); /* gray-300 */
+  }
+
+  /* Dark mode overrides for gray-800 */
+  .dark .text-gray-800 {
+    color: rgb(229 231 235); /* gray-200 */
+  }
+
+  /* Dark mode overrides for gray-900 */
+  .dark .text-gray-900 {
+    color: rgb(243 244 246); /* gray-100 */
+  }
+
+  /* Dark mode override for bg-gray-200 (used in progress bars) */
+  .dark .bg-gray-200 {
+    background-color: rgb(55 65 81); /* gray-700 */
+  }
+
+  /* Dark mode override for hover:bg-gray-50 */
+  .dark .hover\:bg-gray-50:hover {
+    background-color: rgb(55 65 81); /* gray-700 */
+  }
+}

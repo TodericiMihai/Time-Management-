@@ -1,0 +1,95 @@
+services:
+  postgres-live:
+    image: postgres:16
+    container_name: overtime-postgres-live
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-OvertimeRequestDb}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Database password is required}
+    # ports:
+    #   - "5434:5432"  # Closed for security - DB accessible only internally
+    volumes:
+      - postgres-live-data:/var/lib/postgresql/data
+    networks:
+      - overtime-live-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  api-live:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: overtime-api-live
+    environment:
+      - ASPNETCORE_ENVIRONMENT=${ASPNETCORE_ENVIRONMENT:-Production}
+      - ASPNETCORE_URLS=http://+:8080
+      # Database connection - uses environment variables
+      - ConnectionStrings__DefaultConnection=Host=postgres-live;Port=5432;Database=${POSTGRES_DB:-OvertimeRequestDb};Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:?Database password is required}
+      # Azure AD Configuration
+      - AzureAd__TenantId=${AZUREAD__TENANTID:?Azure AD Tenant ID is required}
+      - AzureAd__ClientId=${AZUREAD__CLIENTID:?Azure AD Client ID is required}
+      - AzureAd__ClientSecret=${AZUREAD__CLIENTSECRET:?Azure AD Client Secret is required}
+      - AzureAd__Audience=${AZUREAD__AUDIENCE:-${AZUREAD__CLIENTID}}
+      # Projects API Configuration
+      - ProjectsApi__BaseUrl=${PROJECTSAPI__BASEURL:?Projects API Base URL is required}
+      - ProjectsApi__Scope=${PROJECTSAPI__SCOPE:?Projects API Scope is required}
+      # Teams Notifications (integration-guide 1.md)
+      - TEAMS_NOTIFY_API_KEY=${TEAMS_NOTIFY_API_KEY:?Teams notify API key is required}
+      - TEAMS_NOTIFY_API_URL=${TEAMS_NOTIFY_API_URL:?Teams notify API URL is required}
+      # Kiosk shared secret — must match the value baked into the Android APK at build time
+      - KioskAuth__ApiKey=${KIOSK_API_KEY:?Kiosk API key is required}
+    ports:
+      - "5003:8080"
+    depends_on:
+      postgres-live:
+        condition: service_healthy
+    networks:
+      - overtime-live-network
+      - nginx-proxy-manager_default
+    restart: unless-stopped
+
+  frontend-live:
+    build:
+      context: ./overtime-request-frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?API URL is required}
+        NEXT_PUBLIC_DEV_MODE: ${NEXT_PUBLIC_DEV_MODE:-false}
+        NEXT_PUBLIC_AZURE_TENANT_ID: ${NEXT_PUBLIC_AZURE_TENANT_ID:?Azure Tenant ID is required}
+        NEXT_PUBLIC_AZURE_CLIENT_ID: ${NEXT_PUBLIC_AZURE_CLIENT_ID:?Azure Client ID is required}
+        NEXT_PUBLIC_API_SCOPE: ${NEXT_PUBLIC_API_SCOPE:?API Scope is required}
+        NEXT_PUBLIC_REDIRECT_URI: ${NEXT_PUBLIC_REDIRECT_URI:?Redirect URI is required}
+        NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI: ${NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI:?Post logout redirect URI is required}
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:?API Base URL is required}
+    container_name: overtime-frontend-live
+    environment:
+      - NODE_ENV=production
+      - NEXT_PUBLIC_DEV_MODE=${NEXT_PUBLIC_DEV_MODE:-false}
+      - NEXT_PUBLIC_AZURE_TENANT_ID=${NEXT_PUBLIC_AZURE_TENANT_ID}
+      - NEXT_PUBLIC_AZURE_CLIENT_ID=${NEXT_PUBLIC_AZURE_CLIENT_ID}
+      - NEXT_PUBLIC_API_SCOPE=${NEXT_PUBLIC_API_SCOPE}
+      - NEXT_PUBLIC_REDIRECT_URI=${NEXT_PUBLIC_REDIRECT_URI}
+      - NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI=${NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI}
+      - NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL}
+    # ports:
+    #   - "3002:3000"  # Closed for security - accessible only through NPM
+    depends_on:
+      - api-live
+    networks:
+      - overtime-live-network
+      - nginx-proxy-manager_default
+    restart: unless-stopped
+
+volumes:
+  postgres-live-data:
+    driver: local
+
+networks:
+  overtime-live-network:
+    driver: bridge
+  nginx-proxy-manager_default:
+    external: true

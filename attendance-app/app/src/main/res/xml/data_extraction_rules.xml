@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 12+ (API 31+) data extraction rules. Same intent as backup_rules.xml
+    but enforced by the newer backup framework: never ship the kiosk's DataStore
+    prefs off-device through cloud backup or device-to-device transfer.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="datastore/attendance-settings.preferences_pb" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="datastore/attendance-settings.preferences_pb" />
+    </device-transfer>
+</data-extraction-rules>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Exclude our DataStore preferences from auto-backup so the env choice,
+    theme, and locale don't follow the user's Google account across devices.
+    DataStore Preferences serialize to /files/datastore/<name>.preferences_pb.
+-->
+<full-backup-content>
+    <exclude domain="file" path="datastore/attendance-settings.preferences_pb" />
+</full-backup-content>

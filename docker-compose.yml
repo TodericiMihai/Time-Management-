@@ -1,0 +1,85 @@
+# IMPORTANT: Copy .env.example to .env and configure all required values before running
+# All sensitive values should be set via environment variables, NOT hardcoded here
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: overtime-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-OvertimeRequestDb}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Database password is required}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - overtime-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: overtime-api
+    environment:
+      - ASPNETCORE_ENVIRONMENT=${ASPNETCORE_ENVIRONMENT:-Production}
+      - ASPNETCORE_URLS=http://+:8080
+      # Database connection - uses environment variables
+      - ConnectionStrings__DefaultConnection=Host=postgres;Port=5432;Database=${POSTGRES_DB:-OvertimeRequestDb};Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:?Database password is required}
+      # Azure AD Configuration
+      - AzureAd__TenantId=${AZUREAD__TENANTID:?Azure AD Tenant ID is required}
+      - AzureAd__ClientId=${AZUREAD__CLIENTID:?Azure AD Client ID is required}
+      - AzureAd__ClientSecret=${AZUREAD__CLIENTSECRET:?Azure AD Client Secret is required}
+      - AzureAd__Audience=${AZUREAD__AUDIENCE:-${AZUREAD__CLIENTID}}
+      # Teams Notifications (integration-guide 1.md)
+      - TEAMS_NOTIFY_API_KEY=${TEAMS_NOTIFY_API_KEY:?Teams notify API key is required}
+      - TEAMS_NOTIFY_API_URL=${TEAMS_NOTIFY_API_URL:-http://localhost:3000}
+    ports:
+      - "5001:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - overtime-network
+
+  frontend:
+    build:
+      context: ./overtime-request-frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:5001}
+        NEXT_PUBLIC_DEV_MODE: ${NEXT_PUBLIC_DEV_MODE:-false}
+        NEXT_PUBLIC_AZURE_TENANT_ID: ${NEXT_PUBLIC_AZURE_TENANT_ID:?Azure Tenant ID is required}
+        NEXT_PUBLIC_AZURE_CLIENT_ID: ${NEXT_PUBLIC_AZURE_CLIENT_ID:?Azure Client ID is required}
+        NEXT_PUBLIC_API_SCOPE: ${NEXT_PUBLIC_API_SCOPE:?API Scope is required}
+        NEXT_PUBLIC_REDIRECT_URI: ${NEXT_PUBLIC_REDIRECT_URI:-http://localhost:3000}
+        NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI: ${NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI:-http://localhost:3000}
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:5001/api}
+    container_name: overtime-frontend
+    environment:
+      - NODE_ENV=production
+      - NEXT_PUBLIC_DEV_MODE=${NEXT_PUBLIC_DEV_MODE:-false}
+      - NEXT_PUBLIC_AZURE_TENANT_ID=${NEXT_PUBLIC_AZURE_TENANT_ID}
+      - NEXT_PUBLIC_AZURE_CLIENT_ID=${NEXT_PUBLIC_AZURE_CLIENT_ID}
+      - NEXT_PUBLIC_API_SCOPE=${NEXT_PUBLIC_API_SCOPE}
+      - NEXT_PUBLIC_REDIRECT_URI=${NEXT_PUBLIC_REDIRECT_URI:-http://localhost:3000}
+      - NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI=${NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI:-http://localhost:3000}
+      - NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL:-http://localhost:5001/api}
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+    networks:
+      - overtime-network
+
+volumes:
+  postgres-data:
+
+networks:
+  overtime-network:
+    driver: bridge

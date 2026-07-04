@@ -1,0 +1,284 @@
+trigger:
+  branches:
+    include:
+      - test
+      - main
+
+pool:
+  name: 'Linux'
+
+stages:
+  - stage: Debug
+    displayName: 'Debug Branch Detection'
+    jobs:
+      - job: DebugJob
+        displayName: 'Show Branch Info'
+        steps:
+          - script: |
+              echo "=== BRANCH DETECTION DEBUG ==="
+              echo "Build.SourceBranch: $(Build.SourceBranch)"
+              echo "Build.SourceBranchName: $(Build.SourceBranchName)"
+              echo "Build.Reason: $(Build.Reason)"
+              echo "=============================="
+            displayName: 'Display All Branch Variables'
+
+  - stage: DeployTest
+    displayName: 'Deploy to TEST Environment'
+    condition: eq(variables['Build.SourceBranch'], 'refs/heads/test')
+    # Face variabilele din Azure Library disponibile in pipeline ca $(NUMEVAR)
+    variables:
+      - group: TimeManagement-Test-Secrets
+    jobs:
+      - job: DeployTestJob
+        displayName: 'Deploy to TEST Server'
+        steps:
+         # Azure cloneaza repo intr-un folder temporar by default de fiecare data insa folosind checkout none .. 
+         # Noi nu avem nevoie de clone-ul Azure pentru ca:
+         # 1. Repo-ul e deja clonat pe server
+         # 2. Facem noi manual git pull (git reset --hard origin/test)
+          - checkout: none
+
+          - script: |
+              echo "🚀 Starting deployment to TEST environment..."
+              echo "Branch: $(Build.SourceBranch)"
+              echo "Commit: $(Build.SourceVersion)"
+            displayName: 'Display Build Info'
+
+          - script: |
+              sudo bash -c '
+              set -e
+              cd /root/pontaj-app-test/TimeManagement
+
+              echo "📥 Pulling latest code from test branch..."
+              git fetch origin
+              git reset --hard origin/test
+
+              # Pipeline-ul ruleaza intr-un sudo bash .. 
+              # Azure inlocuieste exemplu $(POSTGRES_PASSWORD) cu parola123 (valoarea din Library deja disponinila vezi mai sus)
+              # export de mai jos creaza o variabila de environment in shell iar Docker compose (proces copil) mosteneste aceasta variabila
+              # POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Database password is required} din docker compose file e un simplu placeholder 
+              # care primeste variabilka de sistem setata aici prin export si asa practic se transmit catre docker compose variabilele
+              # de .env
+              echo "🔐 Setting environment variables..."
+              export POSTGRES_PASSWORD="'"$(POSTGRES_PASSWORD)"'"
+              export POSTGRES_DB="'"$(POSTGRES_DB)"'"
+              export POSTGRES_USER="'"$(POSTGRES_USER)"'"
+              export AZUREAD__TENANTID="'"$(AZUREAD__TENANTID)"'"
+              export AZUREAD__CLIENTID="'"$(AZUREAD__CLIENTID)"'"
+              export AZUREAD__CLIENTSECRET="'"$(AZUREAD__CLIENTSECRET)"'"
+              export AZUREAD__AUDIENCE="'"$(AZUREAD__AUDIENCE)"'"
+              export PROJECTSAPI__BASEURL="'"$(PROJECTSAPI__BASEURL)"'"
+              export PROJECTSAPI__SCOPE="'"$(PROJECTSAPI__SCOPE)"'"
+              export TEAMS_NOTIFY_API_KEY="'"$(TEAMS_NOTIFY_API_KEY)"'"
+              export TEAMS_NOTIFY_API_URL="'"$(TEAMS_NOTIFY_API_URL)"'"
+              export KIOSK_API_KEY="'"$(KIOSK_API_KEY)"'"
+              echo "Kiosk key length on deploy host: ${#KIOSK_API_KEY} chars"
+              export NEXT_PUBLIC_AZURE_TENANT_ID="'"$(NEXT_PUBLIC_AZURE_TENANT_ID)"'"
+              export NEXT_PUBLIC_AZURE_CLIENT_ID="'"$(NEXT_PUBLIC_AZURE_CLIENT_ID)"'"
+              export NEXT_PUBLIC_API_SCOPE="'"$(NEXT_PUBLIC_API_SCOPE)"'"
+              export NEXT_PUBLIC_API_URL="'"$(NEXT_PUBLIC_API_URL)"'"
+              export NEXT_PUBLIC_API_BASE_URL="'"$(NEXT_PUBLIC_API_BASE_URL)"'"
+              export NEXT_PUBLIC_REDIRECT_URI="'"$(NEXT_PUBLIC_REDIRECT_URI)"'"
+              export NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI="'"$(NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI)"'"
+              export NEXT_PUBLIC_DEV_MODE="false"
+              export ASPNETCORE_ENVIRONMENT="Production"
+
+              echo "🔨 Stopping containers..."
+              docker compose -f docker-compose.test.yml down
+
+              echo "🔨 Building and starting containers..."
+              docker compose -f docker-compose.test.yml up -d --build
+
+              echo "⏳ Waiting for containers to be ready..."
+              MAX_WAIT=180
+              ELAPSED=0
+              CHECK_INTERVAL=5
+
+              while [ $ELAPSED -lt $MAX_WAIT ]; do
+                EXPECTED=$(docker compose -f docker-compose.test.yml config --services | wc -l)
+                RUNNING=$(docker compose -f docker-compose.test.yml ps --status running --format json 2>/dev/null | grep -c "\"State\":\"running\"" || docker compose -f docker-compose.test.yml ps | grep -c " Up " || echo "0")
+
+                echo "Containers status: $RUNNING/$EXPECTED running (${ELAPSED}s elapsed)"
+
+                if [ "$RUNNING" -ge "$EXPECTED" ] && [ "$RUNNING" -gt 0 ]; then
+                  echo "✅ All containers are running!"
+                  break
+                fi
+
+                sleep $CHECK_INTERVAL
+                ELAPSED=$((ELAPSED + CHECK_INTERVAL))
+              done
+
+              if [ $ELAPSED -ge $MAX_WAIT ]; then
+                echo "❌ ERROR: Containers failed to start within ${MAX_WAIT} seconds"
+                echo "Container status:"
+                docker compose -f docker-compose.test.yml ps
+                echo "Recent logs:"
+                docker compose -f docker-compose.test.yml logs --tail=100
+                exit 1
+              fi
+
+              echo "✅ Deployment completed!"
+              docker compose -f docker-compose.test.yml ps
+
+              echo "🔧 Configuring Nginx Proxy Manager..."
+              docker cp nginx/pontaj-test-custom.conf nginx-proxy-manager-app-1:/data/nginx/custom/pontaj-test-custom.conf
+              docker exec nginx-proxy-manager-app-1 nginx -s reload
+              echo "✅ NPM configuration updated!"
+              '
+            displayName: 'Deploy to TEST'
+
+          - script: |
+              echo "🧪 Testing TEST environment availability..."
+
+              MAX_RETRY=24
+              RETRY_COUNT=0
+              RETRY_INTERVAL=5
+
+              while [ $RETRY_COUNT -lt $MAX_RETRY ]; do
+                echo "Connection check attempt $((RETRY_COUNT + 1))/$MAX_RETRY..."
+
+                if timeout 5 bash -c "</dev/tcp/localhost/5002" 2>/dev/null; then
+                  echo "✅ TEST API port 5002 is responding!"
+                  exit 0
+                fi
+
+                echo "API port not ready yet, waiting ${RETRY_INTERVAL}s before retry..."
+                sleep $RETRY_INTERVAL
+                RETRY_COUNT=$((RETRY_COUNT + 1))
+              done
+
+              echo "❌ ERROR: TEST API port failed to respond after $((MAX_RETRY * RETRY_INTERVAL)) seconds"
+              echo "Container status:"
+              sudo docker ps --filter name=overtime-api-test
+              echo "Recent API logs:"
+              sudo docker logs overtime-api-test --tail=50
+              exit 1
+            displayName: 'Port Availability Check TEST'
+
+  - stage: DeployLive
+    displayName: 'Deploy to LIVE Environment'
+    condition: eq(variables['Build.SourceBranch'], 'refs/heads/main')
+    variables:
+      - group: TimeManagement-Live-Secrets
+    jobs:
+      - deployment: DeployLiveJob
+        displayName: 'Deploy to LIVE Server'
+        environment: 'production'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: none
+
+                - script: |
+                    echo "🚀 Starting deployment to LIVE environment..."
+                    echo "Branch: $(Build.SourceBranch)"
+                    echo "Commit: $(Build.SourceVersion)"
+                  displayName: 'Display Build Info'
+
+                - script: |
+                    sudo bash -c '
+                    set -e
+                    cd /root/pontaj-app-live/TimeManagement
+
+                    echo "📥 Pulling latest code from main branch..."
+                    git fetch origin
+                    git reset --hard origin/main
+
+                    echo "🔐 Setting environment variables..."
+                    export POSTGRES_PASSWORD="'"$(POSTGRES_PASSWORD)"'"
+                    export POSTGRES_DB="'"$(POSTGRES_DB)"'"
+                    export POSTGRES_USER="'"$(POSTGRES_USER)"'"
+                    export AZUREAD__TENANTID="'"$(AZUREAD__TENANTID)"'"
+                    export AZUREAD__CLIENTID="'"$(AZUREAD__CLIENTID)"'"
+                    export AZUREAD__CLIENTSECRET="'"$(AZUREAD__CLIENTSECRET)"'"
+                    export AZUREAD__AUDIENCE="'"$(AZUREAD__AUDIENCE)"'"
+                    export PROJECTSAPI__BASEURL="'"$(PROJECTSAPI__BASEURL)"'"
+                    export PROJECTSAPI__SCOPE="'"$(PROJECTSAPI__SCOPE)"'"
+                    export TEAMS_NOTIFY_API_KEY="'"$(TEAMS_NOTIFY_API_KEY)"'"
+                    export TEAMS_NOTIFY_API_URL="'"$(TEAMS_NOTIFY_API_URL)"'"
+                    export KIOSK_API_KEY="'"$(KIOSK_API_KEY)"'"
+                    echo "Kiosk key length on deploy host: ${#KIOSK_API_KEY} chars"
+                    export NEXT_PUBLIC_AZURE_TENANT_ID="'"$(NEXT_PUBLIC_AZURE_TENANT_ID)"'"
+                    export NEXT_PUBLIC_AZURE_CLIENT_ID="'"$(NEXT_PUBLIC_AZURE_CLIENT_ID)"'"
+                    export NEXT_PUBLIC_API_SCOPE="'"$(NEXT_PUBLIC_API_SCOPE)"'"
+                    export NEXT_PUBLIC_API_URL="'"$(NEXT_PUBLIC_API_URL)"'"
+                    export NEXT_PUBLIC_API_BASE_URL="'"$(NEXT_PUBLIC_API_BASE_URL)"'"
+                    export NEXT_PUBLIC_REDIRECT_URI="'"$(NEXT_PUBLIC_REDIRECT_URI)"'"
+                    export NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI="'"$(NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI)"'"
+                    export NEXT_PUBLIC_DEV_MODE="false"
+                    export ASPNETCORE_ENVIRONMENT="Production"
+
+                    echo "🔨 Stopping containers..."
+                    docker compose -f docker-compose.live.yml down
+
+                    echo "🔨 Building and starting containers..."
+                    docker compose -f docker-compose.live.yml up -d --build
+
+                    echo "⏳ Waiting for containers to be ready..."
+                    MAX_WAIT=180
+                    ELAPSED=0
+                    CHECK_INTERVAL=5
+
+                    while [ $ELAPSED -lt $MAX_WAIT ]; do
+                      EXPECTED=$(docker compose -f docker-compose.live.yml config --services | wc -l)
+                      RUNNING=$(docker compose -f docker-compose.live.yml ps --status running --format json 2>/dev/null | grep -c "\"State\":\"running\"" || docker compose -f docker-compose.live.yml ps | grep -c " Up " || echo "0")
+
+                      echo "Containers status: $RUNNING/$EXPECTED running (${ELAPSED}s elapsed)"
+
+                      if [ "$RUNNING" -ge "$EXPECTED" ] && [ "$RUNNING" -gt 0 ]; then
+                        echo "✅ All containers are running!"
+                        break
+                      fi
+
+                      sleep $CHECK_INTERVAL
+                      ELAPSED=$((ELAPSED + CHECK_INTERVAL))
+                    done
+
+                    if [ $ELAPSED -ge $MAX_WAIT ]; then
+                      echo "❌ ERROR: Containers failed to start within ${MAX_WAIT} seconds"
+                      echo "Container status:"
+                      docker compose -f docker-compose.live.yml ps
+                      echo "Recent logs:"
+                      docker compose -f docker-compose.live.yml logs --tail=100
+                      exit 1
+                    fi
+
+                    echo "✅ Deployment completed!"
+                    docker compose -f docker-compose.live.yml ps
+
+                    echo "🔧 Configuring Nginx Proxy Manager..."
+                    docker cp nginx/pontaj-live-custom.conf nginx-proxy-manager-app-1:/data/nginx/custom/pontaj-live-custom.conf
+                    docker exec nginx-proxy-manager-app-1 nginx -s reload
+                    echo "✅ NPM configuration updated!"
+                    '
+                  displayName: 'Deploy to LIVE'
+
+                - script: |
+                    echo "🧪 Testing LIVE environment availability..."
+
+                    MAX_RETRY=24
+                    RETRY_COUNT=0
+                    RETRY_INTERVAL=5
+
+                    while [ $RETRY_COUNT -lt $MAX_RETRY ]; do
+                      echo "Connection check attempt $((RETRY_COUNT + 1))/$MAX_RETRY..."
+
+                      if timeout 5 bash -c "</dev/tcp/localhost/5003" 2>/dev/null; then
+                        echo "✅ LIVE API port 5003 is responding!"
+                        exit 0
+                      fi
+
+                      echo "API port not ready yet, waiting ${RETRY_INTERVAL}s before retry..."
+                      sleep $RETRY_INTERVAL
+                      RETRY_COUNT=$((RETRY_COUNT + 1))
+                    done
+
+                    echo "❌ ERROR: LIVE API port failed to respond after $((MAX_RETRY * RETRY_INTERVAL)) seconds"
+                    echo "Container status:"
+                    sudo docker ps --filter name=overtime-api-live
+                    echo "Recent API logs:"
+                    sudo docker logs overtime-api-live --tail=50
+                    exit 1
+                  displayName: 'Port Availability Check LIVE'

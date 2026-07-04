@@ -1,0 +1,458 @@
+# ================================================================================
+# ROLLBACK PIPELINE - TimeManagement (Pontaj Example)
+# ================================================================================
+#
+# Acest pipeline permite rollback la o versiune anterioara pe TEST sau LIVE
+# fara sa fie nevoie de acces SSH pe server.
+#
+# CUM SE FOLOSESTE:
+# 1. Mergi in Azure DevOps -> Pipelines -> "TimeManagement - Rollback"
+# 2. Click "Run pipeline"
+# 3. Selecteaza environment (test/live) si introdu commit hash-ul (optional)
+# 4. Seteaza "Confirm Rollback" la "YES"
+# 5. Click "Run"
+# 6. Pentru LIVE, aproba deployment-ul cand esti intrebat
+#
+# ================================================================================
+
+# Pipeline-ul NU se executa automat - doar manual
+trigger: none
+pr: none
+
+pool:
+  name: 'Linux'
+
+# Variable Groups pentru secrets
+variables:
+  - group: TimeManagement-Test-Secrets
+  - group: TimeManagement-Live-Secrets
+
+# Parametri pentru pipeline
+parameters:
+  - name: environment
+    displayName: 'Environment to rollback'
+    type: string
+    default: 'test'
+    values:
+      - test
+      - live
+
+  - name: rollbackTarget
+    displayName: 'Rollback Target (commit hash, branch~1, or leave empty for HEAD~1)'
+    type: string
+    default: ''
+
+  - name: confirmRollback
+    displayName: 'Confirm Rollback? (type YES to confirm)'
+    type: string
+    default: 'NO'
+
+stages:
+  # Stage 1: Validare si verificare
+  - stage: ValidateRollback
+    displayName: 'Validate Rollback Request'
+    jobs:
+      - job: ValidateJob
+        displayName: 'Validate Rollback Parameters'
+        steps:
+          - checkout: self
+            fetchDepth: 0
+
+          - script: |
+              echo "========================================="
+              echo "ROLLBACK VALIDATION"
+              echo "========================================="
+              echo "Environment: ${{ parameters.environment }}"
+              echo "Rollback target: ${{ parameters.rollbackTarget }}"
+              echo "Confirmation: ${{ parameters.confirmRollback }}"
+              echo "Requested by: $(Build.RequestedFor)"
+              echo ""
+
+              if [ "${{ parameters.confirmRollback }}" != "YES" ]; then
+                echo "❌ ERROR: Rollback not confirmed!"
+                echo "Please set 'Confirm Rollback' to 'YES' to proceed."
+                exit 1
+              fi
+
+              if [ -z "${{ parameters.rollbackTarget }}" ]; then
+                if [ "${{ parameters.environment }}" == "test" ]; then
+                  ROLLBACK_TARGET="origin/test~1"
+                else
+                  ROLLBACK_TARGET="origin/main~1"
+                fi
+              else
+                ROLLBACK_TARGET="${{ parameters.rollbackTarget }}"
+              fi
+
+              git fetch origin
+              if git rev-parse --verify $ROLLBACK_TARGET >/dev/null 2>&1; then
+                COMMIT_HASH=$(git rev-parse $ROLLBACK_TARGET)
+                COMMIT_MSG=$(git log -1 --pretty=format:"%s" $COMMIT_HASH)
+                COMMIT_DATE=$(git log -1 --pretty=format:"%ai" $COMMIT_HASH)
+
+                echo "✅ Valid rollback target found:"
+                echo "   Commit: $COMMIT_HASH"
+                echo "   Message: $COMMIT_MSG"
+                echo "   Date: $COMMIT_DATE"
+                echo ""
+                echo "⚠️  WARNING: This will deploy the above version to ${{ parameters.environment }}!"
+              else
+                echo "❌ ERROR: Invalid rollback target '$ROLLBACK_TARGET'"
+                echo "Please provide a valid commit hash or reference."
+                exit 1
+              fi
+            displayName: 'Validate Rollback Target'
+
+  # Stage 2: Rollback TEST Environment
+  - stage: RollbackTest
+    displayName: 'Rollback TEST Environment'
+    dependsOn: ValidateRollback
+    condition: and(succeeded(), eq('${{ parameters.environment }}', 'test'))
+    jobs:
+      - job: RollbackTestJob
+        displayName: 'Rollback TEST to Previous Version'
+        steps:
+          - checkout: self
+            fetchDepth: 0
+
+          - script: |
+              if [ -z "${{ parameters.rollbackTarget }}" ]; then
+                ROLLBACK_TARGET="origin/test~1"
+              else
+                ROLLBACK_TARGET="${{ parameters.rollbackTarget }}"
+              fi
+
+              git fetch origin
+              ROLLBACK_COMMIT=$(git rev-parse $ROLLBACK_TARGET)
+              ROLLBACK_MSG=$(git log -1 --pretty=format:"%s" $ROLLBACK_COMMIT)
+
+              echo "========================================="
+              echo "STARTING ROLLBACK TO TEST"
+              echo "========================================="
+              echo "🔄 Rolling back to:"
+              echo "   Commit: $ROLLBACK_COMMIT"
+              echo "   Message: $ROLLBACK_MSG"
+              echo ""
+            displayName: 'Display Rollback Info'
+
+          - script: |
+              sudo bash -c '
+              set -e
+              cd /root/pontaj-app-test/TimeManagement
+
+              if [ -z "${{ parameters.rollbackTarget }}" ]; then
+                ROLLBACK_TARGET="origin/test~1"
+              else
+                ROLLBACK_TARGET="${{ parameters.rollbackTarget }}"
+              fi
+
+              echo "📥 Fetching all branches and commits..."
+              git fetch origin
+
+              ROLLBACK_COMMIT=$(git rev-parse $ROLLBACK_TARGET)
+              echo "🔄 Checking out commit: $ROLLBACK_COMMIT"
+              git checkout $ROLLBACK_COMMIT
+
+              echo "📜 Now at commit:"
+              git log -1 --oneline
+
+              echo "🔐 Setting secure environment variables..."
+              export POSTGRES_PASSWORD="'"$(POSTGRES_PASSWORD)"'"
+              export AZUREAD__TENANTID="'"$(AZUREAD__TENANTID)"'"
+              export AZUREAD__CLIENTID="'"$(AZUREAD__CLIENTID)"'"
+              export AZUREAD__CLIENTSECRET="'"$(AZUREAD__CLIENTSECRET)"'"
+              export AZUREAD__AUDIENCE="'"$(AZUREAD__AUDIENCE)"'"
+              export PROJECTSAPI__BASEURL="'"$(PROJECTSAPI__BASEURL)"'"
+              export PROJECTSAPI__SCOPE="'"$(PROJECTSAPI__SCOPE)"'"
+              export NEXT_PUBLIC_AZURE_TENANT_ID="'"$(NEXT_PUBLIC_AZURE_TENANT_ID)"'"
+              export NEXT_PUBLIC_AZURE_CLIENT_ID="'"$(NEXT_PUBLIC_AZURE_CLIENT_ID)"'"
+              export NEXT_PUBLIC_API_SCOPE="'"$(NEXT_PUBLIC_API_SCOPE)"'"
+              export NEXT_PUBLIC_API_URL="'"$(NEXT_PUBLIC_API_URL)"'"
+              export NEXT_PUBLIC_API_BASE_URL="'"$(NEXT_PUBLIC_API_BASE_URL)"'"
+              export NEXT_PUBLIC_REDIRECT_URI="'"$(NEXT_PUBLIC_REDIRECT_URI)"'"
+              export NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI="'"$(NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI)"'"
+              export NEXT_PUBLIC_DEV_MODE="false"
+              export ASPNETCORE_ENVIRONMENT="Production"
+              export POSTGRES_DB="'"$(POSTGRES_DB)"'"
+              export POSTGRES_USER="'"$(POSTGRES_USER)"'"
+
+              echo "🔨 Stopping current containers..."
+              docker compose -f docker-compose.test.yml down
+
+              echo "🔨 Rebuilding and starting containers with rollback version..."
+              POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+              AZUREAD__TENANTID="$AZUREAD__TENANTID" \
+              AZUREAD__CLIENTID="$AZUREAD__CLIENTID" \
+              AZUREAD__CLIENTSECRET="$AZUREAD__CLIENTSECRET" \
+              AZUREAD__AUDIENCE="$AZUREAD__AUDIENCE" \
+              PROJECTSAPI__BASEURL="$PROJECTSAPI__BASEURL" \
+              PROJECTSAPI__SCOPE="$PROJECTSAPI__SCOPE" \
+              NEXT_PUBLIC_AZURE_TENANT_ID="$NEXT_PUBLIC_AZURE_TENANT_ID" \
+              NEXT_PUBLIC_AZURE_CLIENT_ID="$NEXT_PUBLIC_AZURE_CLIENT_ID" \
+              NEXT_PUBLIC_API_SCOPE="$NEXT_PUBLIC_API_SCOPE" \
+              NEXT_PUBLIC_API_URL="$NEXT_PUBLIC_API_URL" \
+              NEXT_PUBLIC_API_BASE_URL="$NEXT_PUBLIC_API_BASE_URL" \
+              NEXT_PUBLIC_REDIRECT_URI="$NEXT_PUBLIC_REDIRECT_URI" \
+              NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI="$NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI" \
+              NEXT_PUBLIC_DEV_MODE="$NEXT_PUBLIC_DEV_MODE" \
+              ASPNETCORE_ENVIRONMENT="$ASPNETCORE_ENVIRONMENT" \
+              POSTGRES_DB="$POSTGRES_DB" \
+              POSTGRES_USER="$POSTGRES_USER" \
+              docker compose -f docker-compose.test.yml up -d --build
+
+              echo "⏳ Waiting for containers to be ready..."
+              MAX_WAIT=180
+              ELAPSED=0
+              CHECK_INTERVAL=5
+
+              while [ $ELAPSED -lt $MAX_WAIT ]; do
+                EXPECTED=$(docker compose -f docker-compose.test.yml config --services | wc -l)
+                RUNNING=$(docker compose -f docker-compose.test.yml ps --status running --format json 2>/dev/null | grep -c "\"State\":\"running\"" || docker compose -f docker-compose.test.yml ps | grep -c " Up " || echo "0")
+
+                echo "Containers status: $RUNNING/$EXPECTED running (${ELAPSED}s elapsed)"
+
+                if [ "$RUNNING" -ge "$EXPECTED" ] && [ "$RUNNING" -gt 0 ]; then
+                  echo "✅ All containers are running!"
+                  break
+                fi
+
+                sleep $CHECK_INTERVAL
+                ELAPSED=$((ELAPSED + CHECK_INTERVAL))
+              done
+
+              if [ $ELAPSED -ge $MAX_WAIT ]; then
+                echo "❌ ERROR: Containers failed to start within ${MAX_WAIT} seconds"
+                docker compose -f docker-compose.test.yml ps
+                docker compose -f docker-compose.test.yml logs --tail=100
+                exit 1
+              fi
+
+              echo "✅ Rollback deployment completed!"
+              docker compose -f docker-compose.test.yml ps
+
+              echo ""
+              echo "📋 Deployed version info:"
+              git log -1 --oneline
+              '
+            displayName: 'Execute Rollback TEST'
+
+          - script: |
+              echo "🧪 Testing rolled back TEST environment..."
+              MAX_RETRY=24
+              RETRY_COUNT=0
+              RETRY_INTERVAL=5
+
+              while [ $RETRY_COUNT -lt $MAX_RETRY ]; do
+                echo "Connection check attempt $((RETRY_COUNT + 1))/$MAX_RETRY..."
+
+                if timeout 5 bash -c "</dev/tcp/localhost/5002" 2>/dev/null; then
+                  echo "✅ Rolled back TEST API port 5002 is responding!"
+                  exit 0
+                fi
+
+                echo "API port not ready yet, waiting ${RETRY_INTERVAL}s before retry..."
+                sleep $RETRY_INTERVAL
+                RETRY_COUNT=$((RETRY_COUNT + 1))
+              done
+
+              echo "❌ ERROR: Rolled back TEST environment failed health check"
+              sudo docker ps --filter name=overtime-api-test
+              sudo docker logs overtime-api-test --tail=50
+              exit 1
+            displayName: 'Health Check After Rollback'
+
+          - script: |
+              echo ""
+              echo "========================================="
+              echo "✅ ROLLBACK COMPLETED SUCCESSFULLY"
+              echo "========================================="
+              echo ""
+              echo "⚠️  IMPORTANT NEXT STEPS:"
+              echo "1. Verify TEST functionality: https://pontaj-test.example.com"
+              echo "2. If rollback is permanent, update test branch:"
+              echo "   git checkout test"
+              echo "   git reset --hard ${{ parameters.rollbackTarget }}"
+              echo "   git push origin test --force"
+              echo ""
+              echo "3. Or fix the issue and deploy normally"
+              echo "========================================="
+            displayName: 'Rollback Summary and Next Steps'
+
+  # Stage 3: Rollback LIVE Environment
+  - stage: RollbackLive
+    displayName: 'Rollback LIVE Environment'
+    dependsOn: ValidateRollback
+    condition: and(succeeded(), eq('${{ parameters.environment }}', 'live'))
+    jobs:
+      - deployment: RollbackLiveJob
+        displayName: 'Rollback LIVE to Previous Version'
+        environment: 'production'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                  fetchDepth: 0
+
+                - script: |
+                    if [ -z "${{ parameters.rollbackTarget }}" ]; then
+                      ROLLBACK_TARGET="origin/main~1"
+                    else
+                      ROLLBACK_TARGET="${{ parameters.rollbackTarget }}"
+                    fi
+
+                    git fetch origin
+                    ROLLBACK_COMMIT=$(git rev-parse $ROLLBACK_TARGET)
+                    ROLLBACK_MSG=$(git log -1 --pretty=format:"%s" $ROLLBACK_COMMIT)
+
+                    echo "========================================="
+                    echo "STARTING ROLLBACK TO LIVE"
+                    echo "========================================="
+                    echo "🔄 Rolling back to:"
+                    echo "   Commit: $ROLLBACK_COMMIT"
+                    echo "   Message: $ROLLBACK_MSG"
+                    echo ""
+                  displayName: 'Display Rollback Info'
+
+                - script: |
+                    sudo bash -c '
+                    set -e
+                    cd /root/pontaj-app-live/TimeManagement
+
+                    if [ -z "${{ parameters.rollbackTarget }}" ]; then
+                      ROLLBACK_TARGET="origin/main~1"
+                    else
+                      ROLLBACK_TARGET="${{ parameters.rollbackTarget }}"
+                    fi
+
+                    echo "📥 Fetching all branches and commits..."
+                    git fetch origin
+
+                    ROLLBACK_COMMIT=$(git rev-parse $ROLLBACK_TARGET)
+                    echo "🔄 Checking out commit: $ROLLBACK_COMMIT"
+                    git checkout $ROLLBACK_COMMIT
+
+                    echo "📜 Now at commit:"
+                    git log -1 --oneline
+
+                    echo "🔐 Setting secure environment variables..."
+                    export POSTGRES_PASSWORD="'"$(POSTGRES_PASSWORD)"'"
+                    export AZUREAD__TENANTID="'"$(AZUREAD__TENANTID)"'"
+                    export AZUREAD__CLIENTID="'"$(AZUREAD__CLIENTID)"'"
+                    export AZUREAD__CLIENTSECRET="'"$(AZUREAD__CLIENTSECRET)"'"
+                    export AZUREAD__AUDIENCE="'"$(AZUREAD__AUDIENCE)"'"
+                    export PROJECTSAPI__BASEURL="'"$(PROJECTSAPI__BASEURL)"'"
+                    export PROJECTSAPI__SCOPE="'"$(PROJECTSAPI__SCOPE)"'"
+                    export NEXT_PUBLIC_AZURE_TENANT_ID="'"$(NEXT_PUBLIC_AZURE_TENANT_ID)"'"
+                    export NEXT_PUBLIC_AZURE_CLIENT_ID="'"$(NEXT_PUBLIC_AZURE_CLIENT_ID)"'"
+                    export NEXT_PUBLIC_API_SCOPE="'"$(NEXT_PUBLIC_API_SCOPE)"'"
+                    export NEXT_PUBLIC_API_URL="'"$(NEXT_PUBLIC_API_URL)"'"
+                    export NEXT_PUBLIC_API_BASE_URL="'"$(NEXT_PUBLIC_API_BASE_URL)"'"
+                    export NEXT_PUBLIC_REDIRECT_URI="'"$(NEXT_PUBLIC_REDIRECT_URI)"'"
+                    export NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI="'"$(NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI)"'"
+                    export NEXT_PUBLIC_DEV_MODE="false"
+                    export ASPNETCORE_ENVIRONMENT="Production"
+                    export POSTGRES_DB="'"$(POSTGRES_DB)"'"
+                    export POSTGRES_USER="'"$(POSTGRES_USER)"'"
+
+                    echo "🔨 Stopping current containers..."
+                    docker compose -f docker-compose.live.yml down
+
+                    echo "🔨 Rebuilding and starting containers with rollback version..."
+                    POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+                    AZUREAD__TENANTID="$AZUREAD__TENANTID" \
+                    AZUREAD__CLIENTID="$AZUREAD__CLIENTID" \
+                    AZUREAD__CLIENTSECRET="$AZUREAD__CLIENTSECRET" \
+                    AZUREAD__AUDIENCE="$AZUREAD__AUDIENCE" \
+                    PROJECTSAPI__BASEURL="$PROJECTSAPI__BASEURL" \
+                    PROJECTSAPI__SCOPE="$PROJECTSAPI__SCOPE" \
+                    NEXT_PUBLIC_AZURE_TENANT_ID="$NEXT_PUBLIC_AZURE_TENANT_ID" \
+                    NEXT_PUBLIC_AZURE_CLIENT_ID="$NEXT_PUBLIC_AZURE_CLIENT_ID" \
+                    NEXT_PUBLIC_API_SCOPE="$NEXT_PUBLIC_API_SCOPE" \
+                    NEXT_PUBLIC_API_URL="$NEXT_PUBLIC_API_URL" \
+                    NEXT_PUBLIC_API_BASE_URL="$NEXT_PUBLIC_API_BASE_URL" \
+                    NEXT_PUBLIC_REDIRECT_URI="$NEXT_PUBLIC_REDIRECT_URI" \
+                    NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI="$NEXT_PUBLIC_POST_LOGOUT_REDIRECT_URI" \
+                    NEXT_PUBLIC_DEV_MODE="$NEXT_PUBLIC_DEV_MODE" \
+                    ASPNETCORE_ENVIRONMENT="$ASPNETCORE_ENVIRONMENT" \
+                    POSTGRES_DB="$POSTGRES_DB" \
+                    POSTGRES_USER="$POSTGRES_USER" \
+                    docker compose -f docker-compose.live.yml up -d --build
+
+                    echo "⏳ Waiting for containers to be ready..."
+                    MAX_WAIT=180
+                    ELAPSED=0
+                    CHECK_INTERVAL=5
+
+                    while [ $ELAPSED -lt $MAX_WAIT ]; do
+                      EXPECTED=$(docker compose -f docker-compose.live.yml config --services | wc -l)
+                      RUNNING=$(docker compose -f docker-compose.live.yml ps --status running --format json 2>/dev/null | grep -c "\"State\":\"running\"" || docker compose -f docker-compose.live.yml ps | grep -c " Up " || echo "0")
+
+                      echo "Containers status: $RUNNING/$EXPECTED running (${ELAPSED}s elapsed)"
+
+                      if [ "$RUNNING" -ge "$EXPECTED" ] && [ "$RUNNING" -gt 0 ]; then
+                        echo "✅ All containers are running!"
+                        break
+                      fi
+
+                      sleep $CHECK_INTERVAL
+                      ELAPSED=$((ELAPSED + CHECK_INTERVAL))
+                    done
+
+                    if [ $ELAPSED -ge $MAX_WAIT ]; then
+                      echo "❌ ERROR: Containers failed to start within ${MAX_WAIT} seconds"
+                      docker compose -f docker-compose.live.yml ps
+                      docker compose -f docker-compose.live.yml logs --tail=100
+                      exit 1
+                    fi
+
+                    echo "✅ Rollback deployment completed!"
+                    docker compose -f docker-compose.live.yml ps
+
+                    echo ""
+                    echo "📋 Deployed version info:"
+                    git log -1 --oneline
+                    '
+                  displayName: 'Execute Rollback LIVE'
+
+                - script: |
+                    echo "🧪 Testing rolled back LIVE environment..."
+                    MAX_RETRY=24
+                    RETRY_COUNT=0
+                    RETRY_INTERVAL=5
+
+                    while [ $RETRY_COUNT -lt $MAX_RETRY ]; do
+                      echo "Connection check attempt $((RETRY_COUNT + 1))/$MAX_RETRY..."
+
+                      if timeout 5 bash -c "</dev/tcp/localhost/5003" 2>/dev/null; then
+                        echo "✅ Rolled back LIVE API port 5003 is responding!"
+                        exit 0
+                      fi
+
+                      echo "API port not ready yet, waiting ${RETRY_INTERVAL}s before retry..."
+                      sleep $RETRY_INTERVAL
+                      RETRY_COUNT=$((RETRY_COUNT + 1))
+                    done
+
+                    echo "❌ ERROR: Rolled back LIVE environment failed health check"
+                    sudo docker ps --filter name=overtime-api-live
+                    sudo docker logs overtime-api-live --tail=50
+                    exit 1
+                  displayName: 'Health Check After Rollback'
+
+                - script: |
+                    echo ""
+                    echo "========================================="
+                    echo "✅ ROLLBACK COMPLETED SUCCESSFULLY"
+                    echo "========================================="
+                    echo ""
+                    echo "⚠️  IMPORTANT NEXT STEPS:"
+                    echo "1. Verify LIVE functionality: https://pontaj.example.com"
+                    echo "2. If rollback is permanent, update main branch:"
+                    echo "   git checkout main"
+                    echo "   git reset --hard ${{ parameters.rollbackTarget }}"
+                    echo "   git push origin main --force"
+                    echo ""
+                    echo "3. Or fix the issue and deploy normally"
+                    echo "========================================="
+                  displayName: 'Rollback Summary and Next Steps'
